@@ -432,6 +432,8 @@
       "autoDeduct": "Auto-deduct filament on print completion",
       "loadingAMS": "Loading AMS data…",
       "noAMSData": "No AMS tray data found.",
+      "externalSpool": "External Spool",
+      "externalSpoolHint": "Spool on the printer's external holder (not fed by the AMS). The printer does not measure how much is left on it.",
       "amsUnit": "AMS Unit {{n}}",
       "unassigned": "— unassigned —",
       "confirmDelete": "Remove printer \"{{name}}\"",
@@ -548,6 +550,11 @@
       "importSpoolmanResult": "Spoolman import done — {{imported}} imported, {{skipped}} skipped",
       "importSpoolmanHint": "Upload a Spoolman JSON export (from Spoolman's Export option) to import all spools into your inventory. Import is additive — existing spools are not affected."
     }
+  },
+  "slots": {
+    "ams": "AMS {{unit}} · T{{tray}}",
+    "external": "External spool",
+    "external2": "External spool 2 (left)"
   },
   "projects": {
     "title": "Projects",

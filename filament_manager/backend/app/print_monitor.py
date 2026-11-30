@@ -148,6 +148,8 @@ def _build_suggestions(
     if ams_detail:
         suggestions: list[dict] = []
         handled_slots: set[str] = set()
+        unit_counts = bambu_cloud_client.get_ams_unit_tray_counts(serial) if serial else {}
+        has_ext2 = bambu_cloud_client.has_deputy_ext(serial) if serial else False
 
         for entry in ams_detail:
             slicer_idx = entry.get("ams")
@@ -170,15 +172,21 @@ def _build_suggestions(
                     ams_mapping2_covered = True
                     raw_ams_id = int(m.get("amsId", 0))
                     raw_slot_id = int(m.get("slotId", 0))
-                    if raw_ams_id in (254, 255) or raw_slot_id in (254, 255):
-                        continue  # amsMapping2 says external spool — skip, don't guess
-                    primary_slot = f"ams{raw_ams_id + 1}_tray{raw_slot_id + 1}"
+                    if raw_slot_id == 255:
+                        continue  # 255/255 = invalid / unmapped filament — skip, don't guess
+                    if raw_ams_id in (bambu_cloud_client.EXT_MAIN_ID, bambu_cloud_client.EXT_DEPUTY_ID):
+                        # External spool: amsId 255 (main) / 254 (deputy), slotId 0
+                        primary_slot = bambu_cloud_client.mapping_index_to_slot_key(
+                            raw_ams_id, unit_counts, has_ext2,
+                        )
+                    else:
+                        primary_slot = f"ams{raw_ams_id + 1}_tray{raw_slot_id + 1}"
             if not ams_mapping2_covered:
-                primary_slot = bambu_cloud_client._ams_index_to_slot_key(
-                    slicer_idx, bambu_cloud_client.get_ams_unit_tray_counts(serial),
+                primary_slot = bambu_cloud_client.mapping_index_to_slot_key(
+                    slicer_idx, unit_counts, has_ext2,
                 )
             if primary_slot is None:
-                continue  # external spool
+                continue  # index beyond known AMS capacity
 
             primary_snap = spool_snapshot.get(primary_slot, {})
             material = (primary_snap.get("material")
@@ -204,9 +212,12 @@ def _build_suggestions(
             )
 
             auto_switch_slots: list[str] = []
-            if not swap_detected and active_slot_keys:
+            # AMS backup auto-switch only happens between AMS trays — never to/from the external spool
+            if not swap_detected and active_slot_keys and not bambu_cloud_client.is_external_slot(primary_slot):
                 for slot_key in sorted(active_slot_keys):
                     if slot_key == primary_slot or slot_key in handled_slots:
+                        continue
+                    if bambu_cloud_client.is_external_slot(slot_key):
                         continue
                     snap = spool_snapshot.get(slot_key, {})
                     if (snap.get("spool_id") is not None
@@ -304,10 +315,10 @@ def _build_suggestions(
                         len(uncovered), uncovered, job.id, remaining, float(weight),
                     )
             return suggestions
-        # All amsDetailMapping entries were external spools — fall through to active_slot_keys fallback
-        log.info("_build_suggestions: all amsDetailMapping entries were external spools for job #%d — trying active_slot_keys fallback", job.id)
+        # No amsDetailMapping entry could be mapped to a slot — fall through to active_slot_keys fallback
+        log.info("_build_suggestions: no amsDetailMapping entry could be mapped for job #%d — trying active_slot_keys fallback", job.id)
 
-    # No amsDetailMapping (or all entries were external spools) — fallback: distribute total weight across active trays.
+    # No amsDetailMapping (or none of it mappable) — fallback: distribute total weight across active trays.
     # Single tray: exact. Multiple trays: equal split marked as estimated.
     # Uses snapshot captured at print end (not live MQTT cache which may be stale).
     if weight is not None and active_slot_keys:
@@ -653,12 +664,19 @@ async def on_cloud_print_start(printer_id: int, subtask_name: str, serial: str, 
         # Rich spool snapshot: {slot_key: {spool_id, weight_g, material, color}}
         # Used at print end for swap detection and auto-switch split calculation.
         spool_snap: dict = {}
-        for slot_key, slot_info in ams_detail_now.items():
+        # The external spool can be assigned manually even when the printer has not
+        # reported vt_tray yet — include it so swap detection works for it too.
+        snapshot_slots = dict(ams_detail_now)
+        for ext_key in bambu_cloud_client.EXT_SLOT_KEYS:
+            snapshot_slots.setdefault(ext_key, {})
+        for slot_key, slot_info in snapshot_slots.items():
             full_slot = f"{printer.name}:{slot_key}"
             snap_spool = (
                 db.query(Spool).filter(Spool.ams_slot == full_slot, Spool.current_weight_g > 0).first()
                 or db.query(Spool).filter(Spool.ams_slot == slot_key, Spool.current_weight_g > 0).first()
             )
+            if not slot_info and snap_spool is None:
+                continue  # unreported external slot with no assigned spool — nothing to snapshot
             spool_snap[slot_key] = {
                 "spool_id": snap_spool.id if snap_spool else None,
                 "weight_g": snap_spool.current_weight_g if snap_spool else None,

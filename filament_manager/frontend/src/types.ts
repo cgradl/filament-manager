@@ -258,8 +258,9 @@ export interface FilamentCatalog {
 
 export interface AMSTray {
   slot_key: string
-  ams_id: number
+  ams_id: number | null      // null for the external spool holder
   tray: number
+  is_external: boolean       // true for "ext1" / "ext2"
   ha_material: string | null
   ha_color_hex: string | null
   ha_remaining: string | null

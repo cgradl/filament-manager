@@ -44,7 +44,12 @@ class PrinterOut(BaseModel):
 async def get_ams_trays(printer_id: int, db: Session = Depends(get_db)):
     """
     Returns AMS tray data from the Bambu Cloud MQTT cache plus the linked spool
-    from inventory.  Slot keys use the format "ams{unit}_tray{slot}" (e.g. "ams1_tray2").
+    from inventory.  Slot keys use the format "ams{unit}_tray{slot}" (e.g. "ams1_tray2")
+    for AMS trays and "ext1" / "ext2" for the external spool holder(s).
+
+    "ext1" is always included (even before the printer reported vt_tray) so a
+    spool can be assigned to the external holder on printers without an AMS.
+    "ext2" only appears when the printer reports a second external slot (H2D).
     """
     p = db.get(PrinterConfig, printer_id)
     if not p:
@@ -60,6 +65,13 @@ async def get_ams_trays(printer_id: int, db: Session = Depends(get_db)):
         m = _re.match(r'^ams(\d+)_tray(\d+)$', k)
         return (int(m.group(1)), int(m.group(2))) if m else (99, 99)
 
+    def _assigned_spool(slot_key: str):
+        full_key = f"{p.name}:{slot_key}"
+        return (
+            db.query(Spool).filter(Spool.ams_slot == full_key).first()
+            or db.query(Spool).filter(Spool.ams_slot == slot_key).first()
+        )
+
     result = []
     for slot_key in sorted(detail.keys(), key=_slot_sort_key):
         m = _re.match(r'^ams(\d+)_tray(\d+)$', slot_key)
@@ -67,11 +79,7 @@ async def get_ams_trays(printer_id: int, db: Session = Depends(get_db)):
             continue
         u, t = int(m.group(1)), int(m.group(2))
         td = detail[slot_key]
-        full_key = f"{p.name}:{slot_key}"
-        spool = (
-            db.query(Spool).filter(Spool.ams_slot == full_key).first()
-            or db.query(Spool).filter(Spool.ams_slot == slot_key).first()
-        )
+        spool = _assigned_spool(slot_key)
         remain_val = td.get("remain")
         # Negative remain (typically -1) means "not tracked by AMS" — show nothing
         ha_remaining = str(round(remain_val, 1)) if remain_val is not None and remain_val >= 0 else None
@@ -79,9 +87,27 @@ async def get_ams_trays(printer_id: int, db: Session = Depends(get_db)):
             "slot_key":     slot_key,
             "ams_id":       u,
             "tray":         t,
+            "is_external":  False,
             "ha_material":  td.get("material") or None,
             "ha_color_hex": td.get("color"),
             "ha_remaining": ha_remaining,
+            "spool":        SpoolOut.model_validate(spool).model_dump() if spool else None,
+        })
+
+    ext_keys = [bambu_cloud_client.EXT_MAIN_SLOT]
+    if bambu_cloud_client.EXT_DEPUTY_SLOT in detail:
+        ext_keys.append(bambu_cloud_client.EXT_DEPUTY_SLOT)
+    for i, slot_key in enumerate(ext_keys, start=1):
+        td = detail.get(slot_key, {})
+        spool = _assigned_spool(slot_key)
+        result.append({
+            "slot_key":     slot_key,
+            "ams_id":       None,
+            "tray":         i,
+            "is_external":  True,
+            "ha_material":  td.get("material") or None,
+            "ha_color_hex": td.get("color"),
+            "ha_remaining": None,  # printer does not measure the external spool
             "spool":        SpoolOut.model_validate(spool).model_dump() if spool else None,
         })
     return result
@@ -288,7 +314,7 @@ async def get_printer_status(printer_id: int, db: Session = Depends(get_db)):
     if tray_now is not None:
         try:
             idx = int(tray_now)
-            active_tray = bambu_cloud_client._ams_index_to_slot_key(
+            active_tray = bambu_cloud_client.tray_now_to_slot_key(
                 idx, bambu_cloud_client.get_ams_unit_tray_counts(p.bambu_serial)
             )
         except (ValueError, TypeError):

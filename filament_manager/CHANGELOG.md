@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.43.0
+
+- Feature: **External spool support** — the printer's external spool holder (the spool that feeds directly, not through the AMS) is now a regular slot (issue #75). **Untested on real hardware so far — feedback welcome.**
+  - Settings → Printers: new **External Spool** row below the AMS trays to assign an inventory spool — always shown, also on printers without an AMS; dual-nozzle printers (H2D) get a second row for the left holder
+  - The filament type/color set for the external spool on the printer (MQTT `vt_tray` / `vir_slot`) is shown, so auto-match works for it too
+  - Prints from the external spool are now credited to the assigned spool: usage suggestions, auto-deduct, spool snapshot / swap detection and Bambu Cloud history import all include it (previously these were silently skipped)
+  - Dashboard warns when the printer has a filament configured on the external holder that matches no spool in inventory
+  - Slot labels are now readable everywhere ("AMS 1 · T2", "External spool") instead of raw keys like `ams1_tray2`
+  - Protocol detail: `tray_now` uses 254 for "external spool loaded" and 255 for "nothing loaded", while print mappings use 255 for the main and 254 for the second external slot — both are now handled separately. The printer does not measure the external spool, so it has no remaining-% value or weight sync
+  - New slot keys `ext1` / `ext2` in the existing `ams_slot` format (e.g. `My P1S:ext1`) — no data model change; JSON backup / CSV export carry them unchanged
+
 ## 0.42.1
 
 - Security: **Dependency update** — `i18next` 24 → 26.7.2, resolving Dependabot advisory GHSA-6jcc-5g8w-32mx (moderate): `deepExtend` recursed into inherited built-ins via `addResourceBundle(..., deep, overwrite)`, allowing corruption of shared built-in objects (DoS). The app never calls `addResourceBundle` — translations are loaded once via static `resources` at init — so it was not exploitable here; `react-i18next` 15 already supports i18next 26, and translations/language switching were verified to work unchanged

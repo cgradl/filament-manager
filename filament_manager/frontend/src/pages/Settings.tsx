@@ -8,6 +8,7 @@ import Modal from '../components/Modal'
 import BambuCloudSection from '../components/BambuCloudSection'
 import FilamentSyncSection from '../components/FilamentSyncSection'
 import { findBestSpoolMatch } from '../utils/amsMatch'
+import { formatSlotLabel, isExternalSlot } from '../utils/slots'
 import { useCurrencySymbol } from '../hooks/useHATZ'
 
 // ── Cloud Printer Form ────────────────────────────────────────────────────────
@@ -86,11 +87,12 @@ function CloudPrinterFormContent({
   }
 
   // Detect AMS units from tray slot_keys
+  // (external spool keys "ext1"/"ext2" are not AMS units — they show on every tab)
   const amsUnits = amsTrays
-    ? Array.from(new Set(amsTrays.map(tr => {
+    ? Array.from(new Set(amsTrays.flatMap(tr => {
         const m = tr.slot_key.match(/^ams(\d+)_/)
-        return m ? parseInt(m[1]) : 1
-      }))).sort()
+        return m ? [parseInt(m[1])] : []
+      }))).sort((a, b) => a - b)
     : []
   const visibleAmsUnit = amsUnits.includes(activeAmsUnit) ? activeAmsUnit : (amsUnits[0] ?? 1)
 
@@ -248,7 +250,7 @@ function CloudPrinterFormContent({
                         })
                         .map(tr => (
                           <div key={tr.slot_key} className="flex items-center gap-2 bg-surface-3/40 rounded px-2 py-1 text-xs">
-                            <span className="font-mono text-gray-400 w-20 shrink-0">{tr.slot_key}</span>
+                            <span className="font-mono text-gray-400 w-20 shrink-0">{isExternalSlot(tr.slot_key) ? formatSlotLabel(tr.slot_key, t) : tr.slot_key}</span>
                             {tr.ha_color_hex ? (
                               <span className="w-3 h-3 rounded-full border border-white/20 shrink-0" style={{ background: tr.ha_color_hex }} />
                             ) : (
@@ -345,11 +347,7 @@ function AMSTrayPanel({ printer }: { printer: PrinterConfig }) {
       qc.invalidateQueries({ queryKey: ['printer-ams'] })  // all printers — spool may have moved
       qc.invalidateQueries({ queryKey: ['spools'] })
       if (result.previous_slot) {
-        const parts = result.previous_slot.split(':')
-        const [prevPrinter, prevSlot] = parts.length === 2 ? parts : ['', parts[0]]
-        const slotLabel = prevSlot.replace(/ams(\d+)_tray(\d+)/, 'AMS $1 Tray $2')
-        const location = prevPrinter ? `${prevPrinter} / ${slotLabel}` : slotLabel
-        alert(`Spool was already assigned to ${location} — it has been moved here.`)
+        alert(`Spool was already assigned to ${formatSlotLabel(result.previous_slot, t)} — it has been moved here.`)
       }
     },
   })
@@ -385,12 +383,14 @@ function AMSTrayPanel({ printer }: { printer: PrinterConfig }) {
 
   const autoMatchAllMut = useMutation({
     mutationFn: async () => {
-      const visibleTrays = (trays ?? []).filter(t => t.ams_id === visibleUnit)
+      // visible AMS unit + the external spool holder(s), which are always shown
+      const isTarget = (tr: AMSTray) => tr.is_external || tr.ams_id === visibleUnit
+      const visibleTrays = (trays ?? []).filter(isTarget)
       let matched = 0
       // seed with spools already assigned to other AMS units on this printer
       const assignedIds = new Set<number>(
         (trays ?? [])
-          .filter(t => t.ams_id !== visibleUnit && t.spool?.id != null)
+          .filter(t => !isTarget(t) && t.spool?.id != null)
           .map(t => t.spool!.id)
       )
       for (const tray of visibleTrays) {
@@ -418,8 +418,32 @@ function AMSTrayPanel({ printer }: { printer: PrinterConfig }) {
   if (isLoading) return <p className="text-xs text-gray-500 py-2">{t('settings.printers.loadingAMS')}</p>
   if (!trays?.length) return <p className="text-xs text-gray-500 py-2">{t('settings.printers.noAMSData')}</p>
 
-  const units = Array.from(new Set(trays.map(t => t.ams_id))).sort()
+  const amsTrays = trays.filter(tr => !tr.is_external && tr.ams_id != null)
+  const extTrays = trays.filter(tr => tr.is_external)
+  const units = Array.from(new Set(amsTrays.map(tr => tr.ams_id as number))).sort((a, b) => a - b)
   const visibleUnit = units.includes(activeUnit) ? activeUnit : units[0]
+
+  const renderRow = (tray: AMSTray, label: string) => {
+    const otherAssigned = new Set<number>(
+      trays
+        .filter(o => o.slot_key !== tray.slot_key && o.spool?.id != null)
+        .map(o => o.spool!.id)
+    )
+    return (
+      <AMSTrayRow
+        key={tray.slot_key}
+        tray={tray}
+        label={label}
+        spools={spools}
+        onAssign={(spoolId) => assignMut.mutate({ slot: tray.slot_key, spoolId })}
+        saving={assignMut.isPending}
+        onSyncWeight={() => syncSlotMut.mutate(tray.slot_key)}
+        syncingWeight={syncingSlot === tray.slot_key}
+        canSync={!tray.is_external && tray.ha_remaining != null && parseFloat(tray.ha_remaining) >= 0}
+        excludeIds={otherAssigned}
+      />
+    )
+  }
 
   return (
     <div className="mt-3">
@@ -466,34 +490,30 @@ function AMSTrayPanel({ printer }: { printer: PrinterConfig }) {
         </div>
       </div>
 
-      <div className="space-y-1.5">
-        {trays.filter(t => t.ams_id === visibleUnit).map(tray => {
-          const otherAssigned = new Set<number>(
-            trays
-              .filter(t => t.slot_key !== tray.slot_key && t.spool?.id != null)
-              .map(t => t.spool!.id)
-          )
-          return (
-            <AMSTrayRow
-              key={tray.slot_key}
-              tray={tray}
-              spools={spools}
-              onAssign={(spoolId) => assignMut.mutate({ slot: tray.slot_key, spoolId })}
-              saving={assignMut.isPending}
-              onSyncWeight={() => syncSlotMut.mutate(tray.slot_key)}
-              syncingWeight={syncingSlot === tray.slot_key}
-              canSync={tray.ha_remaining != null && parseFloat(tray.ha_remaining) >= 0}
-              excludeIds={otherAssigned}
-            />
-          )
-        })}
-      </div>
+      {amsTrays.length > 0 ? (
+        <div className="space-y-1.5">
+          {amsTrays.filter(tr => tr.ams_id === visibleUnit).map(tray => renderRow(tray, `T${tray.tray}`))}
+        </div>
+      ) : (
+        <p className="text-xs text-gray-500 py-1">{t('settings.printers.noAMSData')}</p>
+      )}
+
+      {extTrays.length > 0 && (
+        <div className="mt-3">
+          <p className="text-xs font-medium text-gray-400 mb-1">{t('settings.printers.externalSpool')}</p>
+          <p className="text-[10px] text-gray-500 mb-2">{t('settings.printers.externalSpoolHint')}</p>
+          <div className="space-y-1.5">
+            {extTrays.map(tray => renderRow(tray, tray.slot_key === 'ext2' ? 'Ext 2' : 'Ext'))}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
 
 function AMSTrayRow({
   tray,
+  label,
   spools,
   onAssign,
   saving,
@@ -503,6 +523,7 @@ function AMSTrayRow({
   excludeIds,
 }: {
   tray: AMSTray
+  label: string
   spools: Spool[]
   onAssign: (spoolId: number | null) => void
   saving: boolean
@@ -516,7 +537,7 @@ function AMSTrayRow({
 
   return (
     <div className="flex items-center gap-2 bg-surface-3/40 rounded-lg px-3 py-2">
-      <span className="text-xs font-mono text-gray-400 w-6 shrink-0">T{tray.tray}</span>
+      <span className="text-xs font-mono text-gray-400 min-w-[1.5rem] shrink-0 whitespace-nowrap">{label}</span>
 
       <div className="flex items-center gap-1.5 min-w-0 w-28 shrink-0">
         {tray.ha_color_hex ? (

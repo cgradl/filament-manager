@@ -432,6 +432,8 @@
       "monitorPrinter":"Diesen Drucker überwachen",
       "loadingAMS": "AMS-Daten werden geladen…",
       "noAMSData": "Keine AMS-Fachdaten gefunden.",
+      "externalSpool": "Externe Spule",
+      "externalSpoolHint": "Spule am externen Spulenhalter des Druckers (nicht über das AMS). Der Drucker misst nicht, wie viel noch darauf ist.",
       "amsUnit": "AMS-Einheit {{n}}",
       "unassigned": "— nicht zugeordnet —",
       "confirmDelete": "Drucker \"{{name}}\" entfernen?",
@@ -548,6 +550,11 @@
       "importSpoolmanResult": "Spoolman-Import abgeschlossen — {{imported}} importiert, {{skipped}} übersprungen",
       "importSpoolmanHint": "Lade einen Spoolman-JSON-Export hoch (aus Spoolmans Exportfunktion), um alle Spulen in den Bestand zu importieren. Der Import ist additiv — bestehende Spulen werden nicht verändert."
     }
+  },
+  "slots": {
+    "ams": "AMS {{unit}} · T{{tray}}",
+    "external": "Externe Spule",
+    "external2": "Externe Spule 2 (links)"
   },
   "projects": {
     "title": "Projekte",

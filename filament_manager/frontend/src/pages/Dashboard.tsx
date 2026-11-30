@@ -5,6 +5,7 @@ import { api } from '../api'
 import type { DashboardStats, PrintJob, PrinterConfig, PrinterStatus, AMSTray, Spool, PrinterEnergy } from '../types'
 import { AlertTriangle, Printer, Zap, CheckCircle2 } from 'lucide-react'
 import { findBestSpoolMatch } from '../utils/amsMatch'
+import { formatSlotLabel } from '../utils/slots'
 import { formatDistanceToNow } from 'date-fns'
 import { enUS, de, es, type Locale } from 'date-fns/locale'
 import { useHATZ, useCurrencyFormatter, useCurrencySymbol } from '../hooks/useHATZ'
@@ -484,8 +485,9 @@ function AMSPrinterAlert({ printer, spools }: { printer: PrinterConfig; spools: 
   const mismatches = trays.filter(tr =>
     tr.ha_material &&
     tr.ha_color_hex &&
-    tr.ha_remaining !== null &&
-    parseFloat(tr.ha_remaining) > 0 &&
+    // AMS trays: only when filament is left. The external spool has no remain
+    // value — a reported material means the printer has a spool configured there.
+    (tr.is_external || (tr.ha_remaining !== null && parseFloat(tr.ha_remaining) > 0)) &&
     findBestSpoolMatch(tr, spools) === null
   )
 
@@ -505,7 +507,7 @@ function AMSPrinterAlert({ printer, spools }: { printer: PrinterConfig; spools: 
             />
             <div className="min-w-0 flex-1">
               <p className="text-sm text-white">
-                {tr.slot_key.replace(/ams(\d+)_tray(\d+)/, 'AMS $1 · T$2')}
+                {formatSlotLabel(tr.slot_key, t)}
                 <span className="text-gray-400 ml-2">{tr.ha_material}</span>
               </p>
             </div>

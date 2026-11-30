@@ -85,7 +85,7 @@ class TestImportCloudPrints:
             patch("app.bambu_cloud_client._load_credentials", return_value={"token": "t"}),
         )
 
-    def test_import_maps_ams_ht_and_skips_external(self, client, session):
+    def test_import_maps_ams_ht_and_external(self, client, session):
         task = {
             "id": 100,
             "startTime": 1750000000,
@@ -97,7 +97,7 @@ class TestImportCloudPrints:
             "amsDetailMapping": [
                 {"ams": 1, "weight": 10.0, "filamentType": "PLA"},     # standard AMS → ams1_tray2
                 {"ams": 128, "weight": 10.0, "filamentType": "PLA"},   # AMS HT (N3S) → ams129_tray1
-                {"ams": 254, "weight": 5.0, "filamentType": "PLA"},    # external spool → skipped
+                {"ams": 255, "weight": 5.0, "filamentType": "PLA"},    # external spool → ext1
             ],
         }
         p_tasks, p_creds = self._patch_cloud([task])
@@ -110,8 +110,10 @@ class TestImportCloudPrints:
         job = session.query(PrintJob).filter(PrintJob.task_id == "100").one()
         slots = {s["ams_slot"] for s in job.suggested_usages}
         # Old idx//4 formula produced the nonsense key "ams33_tray1" for index 128
-        assert slots == {"ams1_tray2", "ams129_tray1"}
-        assert len(job.usages) == 2
+        assert slots == {"ams1_tray2", "ams129_tray1", "ext1"}
+        assert len(job.usages) == 3
+        ext_usage = next(u for u in job.usages if u.ams_slot == "ext1")
+        assert ext_usage.grams_used == 5.0
 
     def test_import_millisecond_start_time(self, client, session):
         task = {

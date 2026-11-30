@@ -432,6 +432,8 @@
       "monitorPrinter":"Monitorear esta impresora",
       "loadingAMS": "Cargando datos AMS…",
       "noAMSData": "No se encontraron datos de bandejas AMS.",
+      "externalSpool": "Bobina externa",
+      "externalSpoolHint": "Bobina en el soporte externo de la impresora (no alimentada por el AMS). La impresora no mide cuánto filamento queda.",
       "amsUnit": "Unidad AMS {{n}}",
       "unassigned": "— sin asignar —",
       "confirmDelete": "¿Eliminar impresora \"{{name}}\"?",
@@ -548,6 +550,11 @@
       "importSpoolmanResult": "Importación de Spoolman completada — {{imported}} importadas, {{skipped}} omitidas",
       "importSpoolmanHint": "Sube un JSON exportado de Spoolman (desde la opción de exportación de Spoolman) para importar todas las bobinas a tu inventario. La importación es aditiva — las bobinas existentes no se ven afectadas."
     }
+  },
+  "slots": {
+    "ams": "AMS {{unit}} · T{{tray}}",
+    "external": "Bobina externa",
+    "external2": "Bobina externa 2 (izquierda)"
   },
   "projects": {
     "title": "Proyectos",

@@ -342,6 +342,62 @@ def _ams_index_to_slot_key(
     return f"ams{unit}_tray{slot}"
 
 
+# ── External spool (virtual tray) ─────────────────────────────────────────────
+# Bambu protocol IDs for the external spool holder (BambuStudio DevDefs.h):
+#   255 = main external slot (single-extruder printers; right nozzle on H2D)
+#   254 = deputy external slot (left nozzle on dual-extruder printers like H2D)
+# Internal slot keys: "ext1" (main) and "ext2" (deputy).
+EXT_MAIN_ID = 255
+EXT_DEPUTY_ID = 254
+EXT_MAIN_SLOT = "ext1"
+EXT_DEPUTY_SLOT = "ext2"
+EXT_SLOT_KEYS = (EXT_MAIN_SLOT, EXT_DEPUTY_SLOT)
+
+
+def is_external_slot(slot_key: str | None) -> bool:
+    return slot_key in EXT_SLOT_KEYS
+
+
+def has_deputy_ext(serial: str) -> bool:
+    """True when the printer reported a second external slot (id 254) via vir_slot."""
+    return EXT_DEPUTY_SLOT in _ams_cache.get(serial, {})
+
+
+def mapping_index_to_slot_key(
+    index: int,
+    unit_tray_counts: dict[int, int] | None = None,
+    has_ext2: bool = False,
+) -> str | None:
+    """Convert a print-mapping tray index (amsDetailMapping[].ams / amsMapping2 amsId)
+    to a slot key, including the external spool.
+
+    In print mappings 255 is the main external slot and 254 the deputy one.
+    Printers without a second external slot only have "ext1", so 254 maps there too
+    (older firmware/slicers used 254 as the single virtual tray id).
+    """
+    if index == EXT_MAIN_ID:
+        return EXT_MAIN_SLOT
+    if index == EXT_DEPUTY_ID:
+        return EXT_DEPUTY_SLOT if has_ext2 else EXT_MAIN_SLOT
+    return _ams_index_to_slot_key(index, unit_tray_counts)
+
+
+def tray_now_to_slot_key(
+    index: int,
+    unit_tray_counts: dict[int, int] | None = None,
+) -> str | None:
+    """Convert MQTT ams.tray_now to a slot key.
+
+    tray_now uses different sentinels than print mappings (BambuStudio
+    DevExtruderSystem.cpp): 254 = external spool loaded, 255 = nothing loaded.
+    """
+    if index == EXT_DEPUTY_ID:
+        return EXT_MAIN_SLOT
+    if index == EXT_MAIN_ID:
+        return None
+    return _ams_index_to_slot_key(index, unit_tray_counts)
+
+
 def get_ams_unit_tray_counts(serial: str) -> dict[int, int]:
     """Return the observed tray count per AMS unit for a device serial.
 
@@ -551,6 +607,7 @@ def _process_device_message(serial: str, data: dict) -> None:
     # Update AMS cache from top-level or nested ams object
     # tray_now (currently active tray slot) lives inside the ams dict, not in print
     current = _printer_status_cache.get(serial, {})
+    _parse_ext_into_cache(serial, print_data)
     for ams_source in (data.get("ams", {}), print_data.get("ams", {})):
         if ams_source:
             _parse_ams_into_cache(serial, ams_source)
@@ -560,7 +617,7 @@ def _process_device_message(serial: str, data: dict) -> None:
                 # Track active trays during print for suggested_usages fallback
                 try:
                     idx = int(tray_now_val)
-                    slot_key = _ams_index_to_slot_key(idx, get_ams_unit_tray_counts(serial))
+                    slot_key = tray_now_to_slot_key(idx, get_ams_unit_tray_counts(serial))
                     if slot_key is not None:
                         if serial not in _print_active_trays:
                             _print_active_trays[serial] = set()
@@ -655,38 +712,77 @@ def _parse_ams_into_cache(serial: str, ams_raw: dict) -> None:
                 continue  # external spool sentinel tray
             tray_id = raw_tray_id + 1  # 1-based
             slot_key = f"ams{ams_id}_tray{tray_id}"
-            slot = dict(existing.get(slot_key, {}))
-
-            # remain — always update when the key is present in the message
-            if "remain" in tray:
-                try:
-                    slot["remain"] = float(tray["remain"])
-                except (TypeError, ValueError):
-                    slot["remain"] = None
-
-            # remain_flag — update when present
-            if "remain_flag" in tray:
-                slot["remain_flag"] = tray["remain_flag"]
-
-            # color — update only when a non-empty value is sent
-            color_raw = str(tray.get("tray_color") or tray.get("color") or "").strip()
-            if len(color_raw) >= 6:
-                slot["color"] = f"#{color_raw[:6]}"
-
-            # material — update only when the message carries actual profile data;
-            # preserve the existing name if this update has no material fields at all
-            sub_brand = tray.get("tray_sub_brands") or ""
-            base_type = tray.get("tray_type") or tray.get("type") or ""
-            if sub_brand or base_type:
-                slot["material"] = sub_brand or base_type
-
-            existing[slot_key] = slot
+            existing[slot_key] = _merge_tray_fields(existing.get(slot_key, {}), tray)
             changed = True
 
     if changed:
         _ams_cache[serial] = existing
     if unit_counts:
         _ams_unit_tray_counts[serial] = unit_counts
+
+
+def _merge_tray_fields(previous: dict, tray: dict, track_remain: bool = True) -> dict:
+    """Merge one MQTT tray object into the cached slot dict (incremental-safe)."""
+    slot = dict(previous)
+
+    if track_remain:
+        # remain — always update when the key is present in the message
+        if "remain" in tray:
+            try:
+                slot["remain"] = float(tray["remain"])
+            except (TypeError, ValueError):
+                slot["remain"] = None
+
+        # remain_flag — update when present
+        if "remain_flag" in tray:
+            slot["remain_flag"] = tray["remain_flag"]
+
+    # color — update only when a non-empty value is sent
+    color_raw = str(tray.get("tray_color") or tray.get("color") or "").strip()
+    if len(color_raw) >= 6:
+        slot["color"] = f"#{color_raw[:6]}"
+
+    # material — update only when the message carries actual profile data;
+    # preserve the existing name if this update has no material fields at all
+    sub_brand = tray.get("tray_sub_brands") or ""
+    base_type = tray.get("tray_type") or tray.get("type") or ""
+    if sub_brand or base_type:
+        slot["material"] = sub_brand or base_type
+
+    return slot
+
+
+def _parse_ext_into_cache(serial: str, print_data: dict) -> None:
+    """Store the external spool(s) from print.vir_slot[] / print.vt_tray as ext1/ext2.
+
+    Dual-extruder printers send vir_slot (entries with id "255" / "254");
+    single-extruder printers send a single vt_tray object (always the main slot).
+    The printer does not measure how much filament is left on an external spool,
+    so remain is deliberately not stored (prevents bogus 0% weight syncs).
+    """
+    entries: list[tuple[str, dict]] = []
+    vir_slot = print_data.get("vir_slot")
+    if isinstance(vir_slot, list):
+        for vs in vir_slot:
+            if not isinstance(vs, dict):
+                continue
+            try:
+                vid = int(vs.get("id", EXT_MAIN_ID))
+            except (TypeError, ValueError):
+                continue
+            if vid == EXT_MAIN_ID:
+                entries.append((EXT_MAIN_SLOT, vs))
+            elif vid == EXT_DEPUTY_ID:
+                entries.append((EXT_DEPUTY_SLOT, vs))
+    elif isinstance(print_data.get("vt_tray"), dict):
+        entries.append((EXT_MAIN_SLOT, print_data["vt_tray"]))
+
+    if not entries:
+        return
+    existing = dict(_ams_cache.get(serial, {}))
+    for slot_key, tray in entries:
+        existing[slot_key] = _merge_tray_fields(existing.get(slot_key, {}), tray, track_remain=False)
+    _ams_cache[serial] = existing
 
 
 async def _reauthenticate() -> None:
@@ -1256,7 +1352,7 @@ def seed_active_slot(serial: str, tray_idx: int) -> None:
     so reset_print_trays() clears it. Call this immediately after reset_print_trays
     with the tray_now value from the in-memory status cache.
     """
-    slot_key = _ams_index_to_slot_key(tray_idx, get_ams_unit_tray_counts(serial))
+    slot_key = tray_now_to_slot_key(tray_idx, get_ams_unit_tray_counts(serial))
     if slot_key is None:
         return
     if serial not in _print_active_trays:

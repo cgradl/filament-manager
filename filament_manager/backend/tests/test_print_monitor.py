@@ -200,17 +200,98 @@ class TestBuildSuggestions:
         assert result[0]["ams_slot"] == "ams1_tray3"
         assert result[0]["spool_id"] == spool.id
 
-    def test_external_spool_skipped(self, session):
-        """amsMapping2 entry with amsId=254 (virtual/external spool) → no suggestion."""
+    def test_external_spool_via_ams_mapping2(self, session):
+        """amsMapping2 amsId=255/slotId=0 (main external spool) → suggestion on ext1
+        credited to the spool assigned to the external holder."""
+        spool = _make_spool(session, f"{self.PRINTER}:ext1")
+        job = _make_job(session)
+
+        result = self._call(
+            session, job,
+            ams_detail=[{"ams": 255, "weight": 30.0, "filamentType": "PETG"}],
+            ams_mapping2=[{"amsId": 255, "slotId": 0}],
+        )
+
+        assert len(result) == 1
+        assert result[0]["ams_slot"] == "ext1"
+        assert result[0]["grams"] == 30.0
+        assert result[0]["spool_id"] == spool.id
+        assert result[0]["estimated"] is False
+
+    def test_external_deputy_id_maps_to_ext1_on_single_ext_printer(self, session):
+        """amsId=254 on a printer without a second external slot → still ext1
+        (older firmware/slicers used 254 as the single virtual tray id)."""
+        job = _make_job(session)
+
+        result = self._call(
+            session, job,
+            ams_detail=[{"ams": 254, "weight": 12.0}],
+            ams_mapping2=[{"amsId": 254, "slotId": 0}],
+        )
+
+        assert [r["ams_slot"] for r in result] == ["ext1"]
+
+    def test_external_deputy_maps_to_ext2_when_printer_has_two(self, session):
+        """Dual-extruder printer (vir_slot reported 254) → amsId=254 maps to ext2."""
+        from app import bambu_cloud_client as bcc
+        job = _make_job(session)
+        bcc._ams_cache[self.SERIAL] = {"ext1": {}, "ext2": {"material": "PLA"}}
+        try:
+            result = self._call(
+                session, job,
+                ams_detail=[{"ams": 254, "weight": 8.0}, {"ams": 255, "weight": 4.0}],
+                ams_mapping2=[{"amsId": 254, "slotId": 0}, {"amsId": 255, "slotId": 0}],
+            )
+        finally:
+            bcc._ams_cache.pop(self.SERIAL, None)
+
+        assert {r["ams_slot"]: r["grams"] for r in result} == {"ext2": 8.0, "ext1": 4.0}
+
+    def test_external_spool_via_detail_index_without_mapping2(self, session):
+        """No amsMapping2 → amsDetailMapping.ams=255 resolves to ext1 directly."""
+        job = _make_job(session)
+
+        result = self._call(
+            session, job,
+            ams_detail=[{"ams": 255, "weight": 20.0}],
+        )
+
+        assert [r["ams_slot"] for r in result] == ["ext1"]
+
+    def test_unmapped_filament_skipped(self, session):
+        """amsMapping2 amsId=255/slotId=255 = invalid / unmapped → no suggestion."""
         job = _make_job(session)
 
         result = self._call(
             session, job,
             ams_detail=[{"ams": 0, "weight": 30.0}],
-            ams_mapping2=[{"amsId": 254, "slotId": 0}],
+            ams_mapping2=[{"amsId": 255, "slotId": 255}],
         )
 
         assert result == []
+
+    def test_external_not_treated_as_ams_auto_switch(self, session):
+        """An active external slot with the same material/color is NOT an AMS backup:
+        the AMS tray keeps the full weight, the external slot gets nothing from it."""
+        ams_spool = _make_spool(session, f"{self.PRINTER}:ams1_tray1", current_weight_g=800.0)
+        ext_spool = _make_spool(session, f"{self.PRINTER}:ext1", current_weight_g=800.0)
+        job = _make_job(session)
+        snap = {
+            "ams1_tray1": {"spool_id": ams_spool.id, "weight_g": 800.0, "material": "PLA", "color": "#FF0000"},
+            "ext1":       {"spool_id": ext_spool.id, "weight_g": 800.0, "material": "PLA", "color": "#FF0000"},
+        }
+
+        result = self._call(
+            session, job,
+            ams_detail=[{"ams": 0, "weight": 50.0}],
+            spool_snapshot=snap,
+            active_slot_keys={"ams1_tray1"},
+        )
+
+        assert len(result) == 1
+        assert result[0]["ams_slot"] == "ams1_tray1"
+        assert result[0]["grams"] == 50.0
+        assert result[0]["estimated"] is False
 
     def test_swap_detected_splits_weight(self, session):
         """
@@ -642,8 +723,8 @@ class TestSeedActiveSlot:
 
         assert get_print_active_slot_keys(self.SERIAL) == {"ams1_tray1"}
 
-    def test_seed_external_index_is_noop(self):
-        """External spool index 254 → _ams_index_to_slot_key returns None → no-op."""
+    def test_seed_tray_now_254_is_external_spool(self):
+        """tray_now=254 means "external spool loaded" → ext1 is seeded."""
         from app.bambu_cloud_client import (
             get_print_active_slot_keys,
             reset_print_trays,
@@ -652,6 +733,19 @@ class TestSeedActiveSlot:
 
         reset_print_trays(self.SERIAL)
         seed_active_slot(self.SERIAL, 254)
+
+        assert get_print_active_slot_keys(self.SERIAL) == {"ext1"}
+
+    def test_seed_tray_now_255_is_noop(self):
+        """tray_now=255 means "nothing loaded" → no slot is seeded."""
+        from app.bambu_cloud_client import (
+            get_print_active_slot_keys,
+            reset_print_trays,
+            seed_active_slot,
+        )
+
+        reset_print_trays(self.SERIAL)
+        seed_active_slot(self.SERIAL, 255)
 
         assert get_print_active_slot_keys(self.SERIAL) == set()
 

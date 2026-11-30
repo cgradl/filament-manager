@@ -6,6 +6,7 @@ import type { PrintJob, Spool, AMSTray, PrinterConfig, SuggestedUsage, PrinterSt
 import { Plus, Pencil, Trash2, X, CheckCircle, XCircle, Zap, Scale, FileText, Download, Search, CalendarDays, FolderOpen, ExternalLink, RefreshCw } from 'lucide-react'
 import Modal from '../components/Modal'
 import { useHATZ, useCurrencyFormatter } from '../hooks/useHATZ'
+import { formatSlotLabel } from '../utils/slots'
 import { formatDateTimeTZ, nowInTZ, utcToLocalInput, localInputToUTC } from '../utils/time'
 
 const PAGE_SIZE = 50
@@ -411,7 +412,7 @@ function PrintForm({
                           : `Spool #${u.spool_id}`}
                       </span>
                       <span className="text-gray-300">{u.grams_used.toFixed(1)}g</span>
-                      {u.ams_slot && <span className="text-blue-400">{u.ams_slot}</span>}
+                      {u.ams_slot && <span className="text-blue-400">{formatSlotLabel(u.ams_slot, t)}</span>}
                     </div>
                   )
                 })
@@ -572,7 +573,7 @@ function LogUsageModal({
               <div key={slot} className={isSwap ? 'rounded-lg border border-amber-700/50 bg-amber-950/20 p-3 space-y-2' : ''}>
                 {isSwap && (
                   <p className="text-xs text-amber-400 font-medium">
-                    {t('prints.spoolSwapDetected')} · {slot}
+                    {t('prints.spoolSwapDetected')} · {formatSlotLabel(slot, t)}
                   </p>
                 )}
                 {entries.map(s => {
@@ -601,7 +602,7 @@ function LogUsageModal({
                               )}
                             </p>
                             <p className="text-xs text-gray-500">
-                              {!isSwap && `${slot} · `}{spool.remaining_pct}%
+                              {!isSwap && `${formatSlotLabel(slot, t)} · `}{spool.remaining_pct}%
                               {` (${(spool.current_weight_g / 1000).toFixed(3)} kg)`}
                               {s.estimated && (
                                 <span className="ml-1.5 text-yellow-600">{t('common.est')}</span>
@@ -720,6 +721,7 @@ function PrintRow({ job, printer, onEdit, onDelete, onLogUsage }: {
   onDelete: () => void
   onLogUsage: () => void
 }) {
+  const { t } = useTranslation()
   const tz = useHATZ()
   const fmtCurrency = useCurrencyFormatter()
   const [expanded, setExpanded] = useState(false)
@@ -828,7 +830,7 @@ function PrintRow({ job, printer, onEdit, onDelete, onLogUsage }: {
               </span>
               <span>{u.grams_used.toFixed(1)}g</span>
               {u.cost && <span className="text-gray-500">{fmtCurrency(u.cost)}</span>}
-              {u.ams_slot && <span className="text-blue-400">{u.ams_slot}</span>}
+              {u.ams_slot && <span className="text-blue-400">{formatSlotLabel(u.ams_slot, t)}</span>}
             </div>
           ))}
         </div>

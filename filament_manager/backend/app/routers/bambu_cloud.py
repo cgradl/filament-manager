@@ -79,7 +79,11 @@ def get_printer_status_by_serial(serial: str) -> dict:
     if tray_now is not None:
         try:
             slot = int(tray_now)
-            active_tray = f"T{slot + 1}" if slot >= 0 else None
+            if slot in (bambu_cloud_client.EXT_MAIN_ID, bambu_cloud_client.EXT_DEPUTY_ID):
+                # tray_now: 254 = external spool loaded, 255 = nothing loaded
+                active_tray = "Ext" if bambu_cloud_client.tray_now_to_slot_key(slot) else None
+            else:
+                active_tray = f"T{slot + 1}" if slot >= 0 else None
         except (ValueError, TypeError):
             pass
     return {
@@ -257,16 +261,18 @@ async def import_cloud_prints(db: Session = Depends(get_db)) -> dict:
             if idx is None or tray_weight is None:
                 continue
             # Shared converter handles N3S/AMS-HT flat indices (128-152) and
-            # external-spool sentinels (254/255) — the naive idx//4 formula
-            # produced slot keys like "ams33_tray1" for AMS HT units.
+            # the external spool (255 → ext1, 254 → ext2) — the naive idx//4
+            # formula produced slot keys like "ams33_tray1" for AMS HT units.
             try:
-                slot_key = bambu_cloud_client._ams_index_to_slot_key(
-                    int(idx), bambu_cloud_client.get_ams_unit_tray_counts(serial)
+                slot_key = bambu_cloud_client.mapping_index_to_slot_key(
+                    int(idx),
+                    bambu_cloud_client.get_ams_unit_tray_counts(serial),
+                    bambu_cloud_client.has_deputy_ext(serial),
                 )
             except (TypeError, ValueError):
                 continue
             if slot_key is None:
-                continue  # external spool or index beyond known AMS capacity
+                continue  # index beyond known AMS capacity
             color_raw = entry.get("sourceColor") or entry.get("targetColor") or ""
             color_hex = f"#{color_raw[:6]}" if len(color_raw) >= 6 else None
             grams = round(float(tray_weight), 1)
